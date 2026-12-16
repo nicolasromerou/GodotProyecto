@@ -158,9 +158,11 @@ func _build_signals() -> void:
 	var pole := _material(Color("87969c"))
 	var housing := _material(Color("10161e"))
 	var positions: Dictionary = {"N": Vector3(-10, 0, -17), "E": Vector3(17, 0, -10), "S": Vector3(10, 0, 17), "W": Vector3(-17, 0, 10)}
+	var facing_angles: Dictionary = {"N": PI, "E": PI * 0.5, "S": 0.0, "W": -PI * 0.5}
 	for approach in positions:
 		var signal_root := Node3D.new()
 		signal_root.position = positions[approach]
+		signal_root.rotation.y = facing_angles[approach]
 		add_child(signal_root)
 		_box(signal_root, Vector3(0.22, 4.2, 0.22), Vector3(0, 2.1, 0), pole)
 		_box(signal_root, Vector3(0.85, 2.05, 0.65), Vector3(0, 4.2, 0), housing)
@@ -185,9 +187,13 @@ func _car_node(id: int, model_key: String = "") -> Node3D:
 	add_child(root)
 	return root
 
+func _should_render_vehicle(_vehicle: Dictionary) -> bool:
+	return true
+
 func _sync_cars() -> void:
 	var alive: Dictionary = {}
 	for vehicle in world.vehicles:
+		if not _should_render_vehicle(vehicle): continue
 		var id: int = int(vehicle.id)
 		alive[id] = true
 		if not car_nodes.has(id):

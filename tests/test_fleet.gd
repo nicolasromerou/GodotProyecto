@@ -22,7 +22,7 @@ func _run() -> void:
 	var scene = load("res://scenes/main.tscn").instantiate()
 	root.add_child(scene)
 	scene.paused = true
-	if scene.car_nodes.size() != 36 or scene.reference_panel.visible:
+	if scene.car_nodes.size() != 4 or scene.reference_panel.visible:
 		failures += 1
 	var picture: TextureRect = scene.reference_panel.get_child(0).get_child(2)
 	if picture.texture == null:
@@ -33,6 +33,7 @@ func _run() -> void:
 		failures += 1
 	scene.reference_panel.hide()
 	for vehicle in scene.world.vehicles:
+		if int(vehicle.junction) != 4: continue
 		var visual: Node3D = scene.car_nodes[int(vehicle.id)]
 		var mesh: MeshInstance3D = visual.get_child(0)
 		var size: Vector3 = mesh.mesh.get_aabb().size

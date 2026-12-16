@@ -53,8 +53,14 @@ static func make_turn_path(heading: int, turn: int, offset: float = 3.5, entry: 
 	var finish: Vector2 = g * entry + Vector2(-g.y, g.x) * final_offset
 	var average_offset: float = (offset + final_offset) * 0.5
 	var radius: float = entry - average_offset if turn == 1 else entry + average_offset
-	var k: float = 0.55228475 * radius if turn != 0 else entry * 2.0 / 3.0
-	var points: Array = [start, start + f * k, finish - g * k, finish]
+	var k1: float = 0.55228475 * radius if turn != 0 else entry * 2.0 / 3.0
+	var k2: float = k1
+	# En el carril derecho (exterior), un giro a la derecha entra más recto antes de doblar
+	# para que incluso un bus de 9,4 m libre el bordillo curvo sin invadir la acera.
+	if turn == 1 and (offset > 3.5 or final_offset > 3.5):
+		k1 = maxf(k1, 0.95 * maxf(1.0, entry - final_offset))
+		k2 = maxf(k2, 0.95 * maxf(1.0, entry - offset))
+	var points: Array = [start, start + f * k1, finish - g * k2, finish]
 	var length: float = 0.0
 	var previous: Vector2 = start
 	var samples: Array = [{"t": 0.0, "s": 0.0}]

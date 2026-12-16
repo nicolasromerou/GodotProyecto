@@ -47,23 +47,45 @@ func _initialize() -> void:
 
 func _run() -> void:
 	# --- Motivos de corte -------------------------------------------------------
-	check(cut_after(Controller.new("fti"), [1, 1, 1, 1]) == "tiempo_fijo", "FTI corta por tiempo fijo")
 	check(cut_after(Controller.new("fixed"), [1, 1, 1, 1]) == "tiempo_fijo", "Ciclo fijo corta por tiempo fijo")
-	check(cut_after(Controller.new("adaptive"), [2, 2, 2, 2]) == "verde_maximo", "Adaptativo con colas parejas corta por verde máximo")
-	var c = green_ns([1, 0, 1, 0])
-	check(c.stage == "GREEN" and c.active == ["N", "S"], "Preparación: verde Norte–Sur")
-	check(cut_after(c, [0, 2, 0, 0]) == "sin_demanda", "Verde vacío con demanda en el otro eje corta por falta de demanda")
+	var fti = Controller.new("fti")
+	for _i in range(240):
+		fti.sense([4, 1, 0, 0])
+		fti.step(1.0 / 30.0)
+	var fti_keeps_queue: bool = fti.stage == "GREEN" and fti.active == ["N"]
+	fti.sense([0, 1, 0, 0])
+	fti.step(1.0 / 30.0)
+	check(fti_keeps_queue and fti.stage == "YELLOW" and fti.cut_reason == "balance_colas", "FTI conserva el verde hasta vaciar el acceso y luego sirve el rival")
+	var c = green_ns([2, 0, 2, 0])
+	var kept_green: bool = true
+	for _i in range(roundi(20.0 * 30.0)):
+		c.sense([2, 2, 2, 2])
+		c.step(1.0 / 30.0)
+		kept_green = kept_green and c.stage == "GREEN"
+	check(kept_green, "Adaptativo no corta la cola activa por desequilibrio o prioridad")
+	check(cut_after(c, [0, 2, 0, 2]) == "balance_colas", "Adaptativo sirve el otro eje después de vaciar la cola activa")
+	c = green_ns([2, 0, 2, 0])
+	check(cut_after(c, [2, 2, 2, 2], 60.0) == "", "Adaptativo permite que el eje rival espere más de un minuto")
+	check(cut_after(c, [2, 2, 2, 2], 10.0) == "verde_maximo", "Adaptativo aplica equidad después de 65 segundos de espera rival")
 	c = green_ns([1, 0, 1, 0])
-	check(cut_after(c, [1, 3, 0, 2]) == "balance_colas", "Cola mayor en el otro eje corta por balance de colas")
+	check(c.stage == "GREEN" and c.active == ["N", "S"], "Preparación: verde Norte–Sur")
+	check(cut_after(c, [0, 2, 0, 0]) == "balance_colas", "Verde termina cuando el eje activo se vacía y el otro tiene demanda")
 	c = green_ns([1, 0, 1, 0])
 	c.priority = "EW"
-	check(cut_after(c, [1, 1, 1, 0]) == "prioridad", "Prioridad con demanda en su eje corta por prioridad")
+	var priority_keeps_green: bool = true
+	for _i in range(roundi(12.0 * 30.0)):
+		c.sense([1, 1, 1, 0])
+		c.step(1.0 / 30.0)
+		priority_keeps_green = priority_keeps_green and c.stage == "GREEN"
+	c.sense([0, 1, 0, 0])
+	c.step(1.0 / 30.0)
+	check(priority_keeps_green and c.stage == "YELLOW" and c.cut_reason == "balance_colas", "La prioridad espera al despeje del eje en uso")
 	c = green_ns([1, 0, 1, 0])
 	c.mode = "fixed"
 	check(cut_after(c, [1, 0, 1, 0]) == "cambio_modo", "Cambiar de modo con el verde activo corta por cambio de modo")
 	c = green_ns([1, 0, 1, 0])
 	c.priority = "EW"
-	var kept_green: bool = true
+	kept_green = true
 	for _i in range(roundi(12.0 * 30.0)):
 		c.sense([1, 0, 1, 0])
 		c.step(1.0 / 30.0)
@@ -76,8 +98,10 @@ func _run() -> void:
 	world.create_vehicle(0, 40.0, 0, "bus")
 	world.create_vehicle(2, 40.0, 0, "pickup")
 	world.create_vehicle(2, 60.0, 0, "suv")
+	world._sense()
+	var detected_bus: bool = world.controller.bus_counts == [1.0, 0.0, 0.0, 0.0]
 	for _step in range(1800): world.tick(1.0 / 60.0)
-	check(world.stop_line_counts == {"N|bus": 1, "S|camioneta": 1, "S|auto": 1}, "Cuenta por acceso y tipo al cruzar la línea de detención")
+	check(detected_bus and world.stop_line_counts == {"N|bus": 1, "S|camioneta": 1, "S|auto": 1}, "Detecta buses por acceso y cuenta los tipos que cruzan la línea de detención")
 	check(int(world.statistics.stop_line_crossings) == int(world.statistics.crossings), "El conteo coincide con los cruces completados")
 
 	var net = Network.new()

@@ -63,6 +63,22 @@ func _run() -> void:
 		shared_green = shared_green or (bool(northbound.turning) and bool(southbound.turning))
 		no_conflict = no_conflict and no_overlaps(world)
 	check(shared_green and no_conflict and int(world.statistics.crossings) >= 2, "Dos flujos rectos opuestos comparten el verde adaptativo sin colisiones")
+	var turn_world = World.new(false)
+	turn_world.configure_profile(true)
+	turn_world.set_mode("fti")
+	var straight_leader: Dictionary = turn_world.create_vehicle(3, 35.0, 0)
+	var turning_follower: Dictionary = turn_world.create_vehicle(3, 47.0, 1)
+	advance(turn_world, 60.0)
+	check(int(turn_world.statistics.crossings) == 2 and int(turn_world.statistics.turns) == 1 and bool(straight_leader.cleared) and bool(turning_follower.cleared), "Un giro en cola no reserva el cruce antes de que avance el auto recto que va delante")
+	world.reset(false)
+	world.set_mode("fti")
+	for distance in [59.0, 47.0, 35.0, 23.0]:
+		world.create_vehicle(0, distance, 0)
+	var premature_yellow: bool = false
+	for _step in range(2400):
+		world.tick(1.0 / 60.0)
+		premature_yellow = premature_yellow or (world.controller.stage == "YELLOW" and world.controller.counts[0] > 0.0)
+	check(not premature_yellow and int(world.statistics.crossings) == 4, "FTI mantiene el verde hasta que los cuatro vehículos del mismo acceso cruzan (crossings=%d, premature_yellow=%s)" % [int(world.statistics.crossings), str(premature_yellow)])
 	# reset() conserva el modo elegido; la prueba anterior dejó el adaptativo.
 	world.set_mode("fti")
 	world.reset(false)
@@ -102,5 +118,24 @@ func _run() -> void:
 	var mode_before: String = world.controller.mode
 	world.tick(1.0)
 	check(not world.set_mode("inexistente") and world.controller.mode == mode_before and world.simulation_time == before, "Rechaza modo desconocido y pasos excesivos")
+	var lane_world = World.new(false)
+	lane_world.configure_profile(true)
+	lane_world.set_mode("adaptive")
+	var v_right: Dictionary = lane_world.create_vehicle(1, 35.0, 1)
+	var v_left: Dictionary = lane_world.create_vehicle(1, 35.0, -1)
+	var v_straight_a: Dictionary = lane_world.create_vehicle(1, 50.0, 0)
+	var v_straight_b: Dictionary = lane_world.create_vehicle(1, 50.0, 0)
+	var v_straight_c: Dictionary = lane_world.create_vehicle(1, 65.0, 0)
+	var v_right_b: Dictionary = lane_world.create_vehicle(1, 65.0, 1)
+	check(int(v_right.lane) == 1 and int(v_left.lane) == 0 and int(v_right_b.lane) == 1, "Disciplina de carriles: derecha en carril 1, izquierda en carril 0")
+	lane_world._sense()
+	check(lane_world.controller.counts[3] == 6.0 and lane_world.controller.left_turn_counts[3] == 1.0, "Sensores detectan ambos carriles y giros a la izquierda en toda la cola")
+	var platoon_safe: bool = true
+	for _step in range(1800):
+		lane_world.tick(1.0 / 60.0)
+		if not no_overlaps(lane_world):
+			platoon_safe = false
+			break
+	check(platoon_safe and int(lane_world.statistics.crossings) == 6, "Pelotón mixto en dos carriles cruza completo en verde sin colisiones ni bloques")
 	print("WORLD_TESTS ", passed, " passed, ", failed, " failed")
 	quit(0 if failed == 0 else 1)

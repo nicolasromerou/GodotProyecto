@@ -4,6 +4,7 @@ const Network = preload("res://scripts/network_world.gd")
 const Catalog = preload("res://scripts/fleet_catalog.gd")
 const Chart = preload("res://scripts/demand_chart.gd")
 const IngestClient = preload("res://scripts/ingest_client.gd")
+const ReferenceStreet = preload("res://scripts/reference_street.gd")
 ## Cruce que se informa a la web como maqueta-01: el central, I-5.
 const REPORTED_JUNCTION: int = 4
 ## Archivo con la instantánea que lee el coordinador Python.
@@ -12,6 +13,7 @@ var city_root: Node3D
 var sensor_root: Node3D
 var street_info: Dictionary = {}
 var environment_info: Dictionary = {}
+var cardinal_labels: Dictionary = {}
 var fade_materials: Array = []
 var building_material: StandardMaterial3D
 var cross_select: OptionButton
@@ -65,12 +67,14 @@ var coordinator_next_request_time: float = 0.0
 var coordinator_thread: Thread
 var ingest: Node
 var ingest_status: Label
-var scenario_names = ["Normal · 36 vehículos", "Hora punta Norte–Sur · 54", "Hora punta Este–Oeste · 54", "Sin demanda · todo rojo", "Demanda abierta · perfil horario"]
+var scenario_names = ["Normal · 36 vehículos", "Hora punta Norte–Sur · 54", "Hora punta Este–Oeste · 54", "Sin demanda · todo rojo", "Demanda abierta · perfil horario", "Hora punta · tráfico alto", "Modo nocturno · todo rojo / llegada"]
+var world_env_node: WorldEnvironment
+var sun_light_node: DirectionalLight3D
 
 func _ready() -> void:
 	world = Network.new()
 	_build_environment()
-	camera.far = 1800.0
+	camera.far = 500.0
 	camera.near = 1.0
 	_build_city()
 	_build_hud()
@@ -85,23 +89,38 @@ func _build_environment() -> void:
 	camera.fov = 45.0
 	for child in get_children():
 		if child is WorldEnvironment:
-			var sky_material := ProceduralSkyMaterial.new()
-			sky_material.sky_top_color = Color("7597af")
-			sky_material.sky_horizon_color = Color("cbd3cd")
-			sky_material.ground_bottom_color = Color("7f8b78")
-			sky_material.ground_horizon_color = Color("cbd3cd")
+			world_env_node = child
 			var sky := Sky.new()
-			sky.sky_material = sky_material
+			sky.sky_material = ProceduralSkyMaterial.new()
 			child.environment.sky = sky
 			child.environment.background_mode = Environment.BG_SKY
-			child.environment.ambient_light_color = Color("dbe4eb")
-			child.environment.ambient_light_energy = 0.27
 			child.environment.ambient_light_sky_contribution = 0.0
 		if child is DirectionalLight3D:
+			sun_light_node = child
 			child.rotation_degrees = Vector3(-54, -27, 0)
-			child.light_color = Color("fff0d5")
-			child.light_energy = 0.76
 			child.directional_shadow_max_distance = 340
+	_apply_lighting(false)
+
+func _apply_lighting(is_night: bool) -> void:
+	if world_env_node != null and world_env_node.environment != null:
+		var env: Environment = world_env_node.environment
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			var sky_mat: ProceduralSkyMaterial = env.sky.sky_material
+			if is_night:
+				sky_mat.sky_top_color = Color("070d1a")
+				sky_mat.sky_horizon_color = Color("16243d")
+				sky_mat.ground_bottom_color = Color("0a1019")
+				sky_mat.ground_horizon_color = Color("142033")
+			else:
+				sky_mat.sky_top_color = Color("7597af")
+				sky_mat.sky_horizon_color = Color("cbd3cd")
+				sky_mat.ground_bottom_color = Color("7f8b78")
+				sky_mat.ground_horizon_color = Color("cbd3cd")
+		env.ambient_light_color = Color("7594c7") if is_night else Color("dbe4eb")
+		env.ambient_light_energy = 0.22 if is_night else 0.27
+	if sun_light_node != null:
+		sun_light_node.light_color = Color("9ab8eb") if is_night else Color("fff0d5")
+		sun_light_node.light_energy = 0.26 if is_night else 0.76
 
 func _physics_process(delta: float) -> void:
 	if not paused:
@@ -192,11 +211,12 @@ func _build_city() -> void:
 	sensor_root = Node3D.new()
 	city_root.add_child(sensor_root)
 	building_material = _material(Color("bfc2bc"))
-	street_info = preload("res://scripts/reference_street.gd").build(city_root, world.centers, building_material)
-	var setting: Dictionary = preload("res://scripts/reference_environment.gd").build(city_root, world.centers, building_material, street_info.get("tree_positions", []))
+	var visible_junctions: Array = [REPORTED_JUNCTION]
+	street_info = ReferenceStreet.build(city_root, world.centers, building_material, visible_junctions)
+	var setting: Dictionary = preload("res://scripts/reference_environment.gd").build(city_root, world.centers, building_material, street_info.get("tree_positions", []), visible_junctions)
 	fade_materials = setting.get("fade_materials", [])
 	environment_info = setting
-	for index in range(9):
+	for index in visible_junctions:
 		_build_node_signals(index)
 		var c: Vector2 = world.centers[index]
 		var label := Label3D.new()
@@ -207,17 +227,49 @@ func _build_city() -> void:
 		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		label.modulate = Color("e3eedf")
 		city_root.add_child(label)
+	_build_cardinal_labels(world.centers[REPORTED_JUNCTION])
 	_set_buildings(false)
 	_update_zones()
+
+func _build_cardinal_labels(center: Vector2) -> void:
+	var directions: Dictionary = {
+		"N": {"text": "NORTE (N)", "offset": Vector3(-13, 1.8, -145)},
+		"E": {"text": "ESTE (E)", "offset": Vector3(145, 1.8, -13)},
+		"S": {"text": "SUR (S)", "offset": Vector3(13, 1.8, 145)},
+		"W": {"text": "OESTE (O)", "offset": Vector3(-145, 1.8, 13)},
+	}
+	for heading: String in directions:
+		var label := Label3D.new()
+		label.text = directions[heading].text
+		label.position = Vector3(center.x, 0, center.y) + directions[heading].offset
+		label.font_size = 84
+		label.pixel_size = 0.045
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.modulate = Color("f5f2dc")
+		label.outline_modulate = Color("17242a")
+		label.outline_size = 8
+		city_root.add_child(label)
+		cardinal_labels[heading] = label
+
+func _should_render_vehicle(vehicle: Dictionary) -> bool:
+	var position := Vector2(float(vehicle.x), float(vehicle.z))
+	var center: Vector2 = world.centers[REPORTED_JUNCTION]
+	var offset: Vector2 = position - center
+	var extent: float = float(street_info.get("road_extent", ReferenceStreet.LIMIT))
+	if absf(offset.x) <= 28.0 and absf(offset.y) <= 28.0:
+		return true
+	return (absf(offset.x) <= 10.5 and absf(offset.y) <= extent) or (absf(offset.y) <= 7.0 and absf(offset.x) <= extent)
 
 func _build_node_signals(index: int) -> void:
 	var c: Vector2 = world.centers[index]
 	var positions = [Vector2(-12.7 if index == 4 else -9.2, -20), Vector2(20, -9.2), Vector2(9.2, 20), Vector2(-20, 9.2)]
+	var facing_angles: Array[float] = [PI, PI * 0.5, 0.0, -PI * 0.5]
 	var pole := _material(Color("7a9196"))
 	var housing := _material(Color("111d27"))
 	for approach in range(4):
 		var root := Node3D.new()
 		root.position = Vector3(c.x + positions[approach].x, 0, c.y + positions[approach].y)
+		root.rotation.y = facing_angles[approach]
 		city_root.add_child(root)
 		_box(root, Vector3(0.22, 4.2, 0.22), Vector3(0, 2.1, 0), pole)
 		_box(root, Vector3(0.85, 2.05, 0.65), Vector3(0, 4.2, 0), housing)
@@ -299,9 +351,14 @@ func _sync_cars() -> void:
 			car_nodes[id].reset_physics_interpolation()
 	super._sync_cars()
 	for vehicle in world.vehicles:
+		if not _should_render_vehicle(vehicle): continue
 		var root: Node3D = car_nodes[int(vehicle.id)]
 		root.get_node("CollisionVolume").visible = collider_enabled
 		root.get_node("IncidentMarker").visible = float(vehicle.get("incident_remaining", 0.0)) > 0.0 and int(world.simulation_time / 0.35) % 2 == 0
+		if root.has_node("EmergencyBeaconLeft") and root.has_node("EmergencyBeaconRight"):
+			var flash: bool = int(world.simulation_time * 6.0) % 2 == 0
+			root.get_node("EmergencyBeaconLeft").visible = flash
+			root.get_node("EmergencyBeaconRight").visible = not flash
 		var visual: Node3D = root.get_child(0)
 		visual.rotation.x = lerpf(visual.rotation.x, clampf(-float(vehicle.acceleration) * 0.004, -0.03, 0.03), 0.12)
 
@@ -388,9 +445,9 @@ func _build_hud() -> void:
 	var control: VBoxContainer = _section(tabs, "Control")
 	_text(control, "CRUCE OBSERVADO", 13)
 	cross_select = OptionButton.new()
-	for index in range(9): cross_select.add_item("I-%d%s" % [index + 1, " · Centro" if index == 4 else ""])
-	cross_select.select(4)
-	cross_select.item_selected.connect(_select_cross)
+	cross_select.add_item("I-5 · Centro")
+	cross_select.select(0)
+	cross_select.item_selected.connect(func(_index: int): _select_cross(REPORTED_JUNCTION))
 	control.add_child(cross_select)
 	mode_select = OptionButton.new()
 	for title in ["FTI · demanda", "Adaptativo + V2I", "Ciclo fijo"]: mode_select.add_item(title)
@@ -414,11 +471,16 @@ func _build_hud() -> void:
 	depth.min_value = 25
 	depth.max_value = 85
 	depth.step = 5
-	depth.value = 55
+	depth.value = 85
 	depth.value_changed.connect(func(value: float): world.set_depth(value); _update_zones())
 	control.add_child(depth)
 	_check(control, "Mostrar zonas", false, func(value: bool): zones_enabled = value; sensor_root.visible = value)
 	var scenarios: VBoxContainer = _section(tabs, "Demo")
+	_text(scenarios, "MODO HORARIO", 13)
+	_button(scenarios, "Hora punta", func(): _activate_traffic_preset("rush_hour"))
+	_button(scenarios, "Modo normal", func(): _activate_traffic_preset("normal"))
+	_button(scenarios, "Modo nocturno", func(): _activate_traffic_preset("night"))
+	_text(scenarios, "Hora punta carga congestión en los 4 accesos; Modo nocturno deja los semáforos en rojo y da paso según orden de llegada.", 13)
 	_text(scenarios, "ESCENARIOS REPRODUCIBLES", 13)
 	scenario_select = OptionButton.new()
 	for title in scenario_names: scenario_select.add_item(title)
@@ -427,11 +489,15 @@ func _build_hud() -> void:
 	_text(scenarios, "Cambiar de escenario reinicia el reloj y las métricas. Cambiar de modo conserva el tráfico y respeta amarillo + despeje.", 14)
 	_button(scenarios, "Fallar sensores de toda la red", func(): world.sensor_enabled = false; world.log_event("Red sin lecturas de sensores"))
 	_button(scenarios, "Restaurar sensores de la red", func(): world.sensor_enabled = true; world.log_event("Lecturas de red restauradas"))
-	_text(scenarios, "V2I · solicitud temporal al cruce observado. Opera en modo adaptativo; no fuerza un verde inmediato.", 14)
+	_text(scenarios, "V2I · solicitud temporal de 20 s; no limita ni interrumpe el verde activo. La equidad cede tras 65 s de espera rival.", 14)
 	_button(scenarios, "Prioridad Norte–Sur · 20 s", func(): world.request_priority("NS"))
 	_button(scenarios, "Prioridad Este–Oeste · 20 s", func(): world.request_priority("EW"))
 	_button(scenarios, "Cancelar prioridad", func(): world.request_priority(""))
-	_button(scenarios, "Incidente · detención de 12 s", func(): world.incident())
+	_button(scenarios, "Incidente · detención de 12 s + rescate", _trigger_incident)
+	_text(scenarios, "EMERGENCIAS Y RESCATE (PRIORIDAD INMEDIATA)", 13)
+	_button(scenarios, "Despachar Ambulancia", func(): _dispatch_emergency("ambulance"))
+	_button(scenarios, "Despachar Bomberos", func(): _dispatch_emergency("firetruck"))
+	_button(scenarios, "Despachar Policía", func(): _dispatch_emergency("police"))
 	_text(scenarios, "DEMANDA POR CALLE · CRUCE OBSERVADO", 13)
 	_text(scenarios, "Indica cuántos vehículos llegan desde cada acceso. Al aplicarlo, Python activa la coordinación adaptativa. Los sentidos compatibles avanzan juntos; los giros conservan prioridad segura.", 13)
 	var demand_grid := GridContainer.new()
@@ -463,12 +529,12 @@ func _build_hud() -> void:
 	_text(fleet, "CÁMARA Y FLOTA", 13)
 	var cameras := OptionButton.new()
 	camera_select = cameras
-	for title in ["Libre · cruce observado", "Seguir un vehículo", "Vista de toda la red"]: cameras.add_item(title)
+	for title in ["Libre · cruce I-5", "Seguir un vehículo", "Vista general del cruce"]: cameras.add_item(title)
 	cameras.item_selected.connect(_set_camera_mode)
 	fleet.add_child(cameras)
 	_check(fleet, "Edificios transparentes", false, _set_buildings)
 	_check(fleet, "Volúmenes de colisión", false, func(value: bool): collider_enabled = value)
-	_text(fleet, "Flota actual: SUV, pickup y bus. Las dimensiones de cada malla coinciden con sus volúmenes de tráfico.", 14)
+	_text(fleet, "Flota actual: SUV, pickup, bus, sedán/taxi, furgón, camión, microbús, moto reparto con conductor y emergencias (ambulancia, bomberos, policía).", 14)
 	_button(fleet, "Inspeccionar modelos", _open_inspector)
 	_text(fleet, "Botón derecho: orbitar. Rueda: zoom. Inicio: centrar. Espacio: pausa. F1: panel. F2: presentación sin interfaz.", 14)
 	var data: VBoxContainer = _section(tabs, "Datos")
@@ -488,7 +554,7 @@ func _build_hud() -> void:
 	notice_label = Label.new()
 	notice_label.add_theme_color_override("font_outline_color", Color("17242a"))
 	notice_label.add_theme_constant_override("outline_size", 5)
-	notice_label.text = "I-5 · Centro   |   9 cruces conectados · paso fijo 60 Hz"
+	notice_label.text = "I-5 · Centro   |   Maqueta compacta · paso fijo 60 Hz"
 	notice_label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	notice_label.offset_left = 24
 	notice_label.offset_top = -30
@@ -502,24 +568,56 @@ func _build_hud() -> void:
 	export_dialog.file_selected.connect(_save_export)
 	add_child(export_dialog)
 
-func _select_cross(index: int) -> void:
-	world.selected = index
+func _select_cross(_index: int) -> void:
+	world.selected = REPORTED_JUNCTION
 	camera_mode = 0
-	camera_distance = 139.0
+	camera_distance = 300.0
 	camera_yaw = 0.55
 	camera_elevation = 1.06
-	camera_target = Vector3(world.centers[index].x, 0, world.centers[index].y - 8.0)
-	if cross_select != null: cross_select.select(index)
+	camera_target = Vector3(world.centers[REPORTED_JUNCTION].x, 0, world.centers[REPORTED_JUNCTION].y - 8.0)
+	if cross_select != null: cross_select.select(0)
 	if camera_select != null: camera_select.select(0)
 	_update_zones()
 	_update_camera()
 
 func _choose_scenario(index: int) -> void:
 	world.load_scenario(Network.SCENARIOS[index])
+	_apply_lighting(world.night_mode)
+	if world.night_mode and mode_select != null:
+		mode_select.select(1)
 	accumulator = 0.0
 	for root in car_nodes.values(): root.queue_free()
 	car_nodes.clear()
 	_sync_cars()
+	_update_hud()
+
+func _activate_traffic_preset(preset_key: String) -> void:
+	var index: int = Network.SCENARIOS.find(preset_key)
+	if index < 0:
+		return
+	if scenario_select != null:
+		scenario_select.select(index)
+	_choose_scenario(index)
+	if preset_key == "rush_hour":
+		world.set_mode("adaptive")
+		if mode_select != null:
+			mode_select.select(1)
+		if not coordinator_active:
+			_toggle_python_coordinator()
+		else:
+			coordinator_next_request_time = world.simulation_time
+			_update_python_coordinator()
+		notice_label.text = "Hora punta activada: tráfico alto en ambos carriles con coordinación adaptativa."
+	elif preset_key == "night":
+		world.set_mode("adaptive")
+		if mode_select != null:
+			mode_select.select(1)
+		if coordinator_active:
+			coordinator_next_request_time = world.simulation_time
+			_update_python_coordinator()
+		notice_label.text = "Modo nocturno activado: semáforos en rojo; prioridad por orden de llegada."
+	else:
+		notice_label.text = "Modo normal activado: circulación equilibrada."
 	_update_hud()
 
 func _reset_world() -> void:
@@ -527,7 +625,7 @@ func _reset_world() -> void:
 
 func _set_camera_mode(value: int) -> void:
 	camera_mode = value
-	camera_distance = 880.0 if value == 2 else 65.0 if value == 1 else 139.0
+	camera_distance = 65.0 if value == 1 else 300.0
 	if value == 1:
 		for car in world.vehicles:
 			if int(car.junction) == world.selected:
@@ -611,7 +709,33 @@ func _apply_vehicle_demand() -> void:
 	else:
 		world.set_mode("adaptive")
 		mode_select.select(1)
+		coordinator_next_request_time = world.simulation_time
+		_update_python_coordinator()
 	notice_label.text = "Se agregaron %d de %d vehículos a I-%d; Python coordina las fases." % [total_added, total_requested, world.selected + 1]
+	_update_hud()
+
+func _trigger_incident() -> void:
+	if world.incident():
+		_sync_cars()
+		notice_label.text = "Incidente activo (12 s): unidad de emergencia despachada con prioridad semafórica."
+		if coordinator_active:
+			coordinator_next_request_time = world.simulation_time
+			_update_python_coordinator()
+		_update_hud()
+	else:
+		notice_label.text = "No hay vehículos disponibles en el cruce para simular un incidente."
+
+func _dispatch_emergency(model_key: String) -> void:
+	var labels: Dictionary = {"ambulance": "Ambulancia", "firetruck": "Bomberos", "police": "Policía"}
+	var unit: Dictionary = world.dispatch_emergency(model_key, world.selected)
+	if unit.is_empty():
+		notice_label.text = "No hay espacio disponible para despachar %s en este momento." % labels.get(model_key, model_key)
+		return
+	_sync_cars()
+	notice_label.text = "%s en camino por I-%d con prioridad de emergencia." % [labels.get(model_key, model_key), world.selected + 1]
+	if coordinator_active:
+		coordinator_next_request_time = world.simulation_time
+		_update_python_coordinator()
 	_update_hud()
 
 func _request_pedestrian() -> void:
@@ -658,7 +782,7 @@ func _stop_python_coordinator(message: String) -> void:
 func _update_python_coordinator() -> void:
 	if not coordinator_active or paused or comparing or coordinator_request_in_flight or world.simulation_time < coordinator_next_request_time:
 		return
-	coordinator_next_request_time = world.simulation_time + 2.5
+	coordinator_next_request_time = world.simulation_time + 1.5
 	# La instantánea va en un archivo y no como argumento: en Windows el sistema le
 	# quita las comillas internas al JSON y Python no lo puede leer. Se escribe aquí,
 	# en el hilo principal, y solo hay una solicitud en curso a la vez.
@@ -704,6 +828,7 @@ func _finish_python_coordinator(generation: int, exit_code: int, response: Strin
 		_stop_python_coordinator("Python devolvió un plan de tráfico inválido.")
 		return
 	var priorities: Array[String] = ["", "", "", "", "", "", "", "", ""]
+	var reasons: Array[String] = ["", "", "", "", "", "", "", "", ""]
 	var seen: Dictionary = {}
 	for decision in result.decisions:
 		if not decision is Dictionary:
@@ -711,14 +836,22 @@ func _finish_python_coordinator(generation: int, exit_code: int, response: Strin
 			return
 		var id: Variant = decision.get("id")
 		var priority: Variant = decision.get("priority")
+		var reason: Variant = decision.get("reason")
 		# JSON.parse_string entrega todo número como float (1 llega como 1.0). Se acepta
 		# un número sin parte decimal; exigir TYPE_INT rechazaba todos los planes.
 		var whole: bool = typeof(id) in [TYPE_INT, TYPE_FLOAT] and is_finite(float(id)) and float(id) == floorf(float(id))
-		if not whole or int(id) < 1 or int(id) > 9 or seen.has(int(id)) or priority not in ["", "NS", "EW"]:
-			_stop_python_coordinator("Python devolvió una prioridad fuera de rango.")
+		if not whole or int(id) < 1 or int(id) > 9 or seen.has(int(id)):
+			_stop_python_coordinator("Python devolvió un identificador de cruce inválido.")
+			return
+		if priority not in ["", "NS", "EW", "N", "E", "S", "W"]:
+			_stop_python_coordinator("Python devolvió una prioridad inválida.")
+			return
+		if not reason is String or reason.is_empty():
+			_stop_python_coordinator("Python devolvió una decisión sin motivo.")
 			return
 		seen[int(id)] = true
 		priorities[int(id) - 1] = priority
+		reasons[int(id) - 1] = reason
 	if seen.size() != 9:
 		_stop_python_coordinator("Python no incluyó los nueve cruces.")
 		return
@@ -727,9 +860,10 @@ func _finish_python_coordinator(generation: int, exit_code: int, response: Strin
 		var priority: String = priorities[index]
 		if controller.priority != priority:
 			controller.set_priority(priority)
-			world.log_event("I-%d · Coordinador Python: %s" % [index + 1, priority if priority != "" else "sin prioridad"])
+			world.log_event("I-%d · Coordinador Python: %s · %s" % [index + 1, priority if priority != "" else "sin prioridad", reasons[index]])
 		world.priority_until[index] = world.simulation_time + 5.0 if priority != "" else 0.0
-	coordinator_status.text = "Python activo · demanda y congestión revisadas en los 9 cruces."
+	var central_reason: String = reasons[REPORTED_JUNCTION]
+	coordinator_status.text = "Python activo · I-5: %s · revisión en los 9 cruces." % central_reason
 
 func _coordinator_payload() -> String:
 	var nodes: Array = []
@@ -751,9 +885,13 @@ func _coordinator_payload() -> String:
 			"counts": controller.counts,
 			"queues": controller.queues,
 			"wait": controller.wait,
+			"bus_counts": controller.bus_counts,
+			"left_turn_counts": controller.left_turn_counts,
+			"emergency_counts": controller.emergency_counts,
 			"downstream_queues": downstream,
 			"sensors_online": world.junctions[index].sensor_enabled,
 			"fallback": controller.fallback,
+			"night_mode": controller.night_mode,
 			"previous_axis": controller.last_axis,
 		})
 	return JSON.stringify({"junctions": nodes})

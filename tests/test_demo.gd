@@ -16,16 +16,25 @@ func _run() -> void:
 	var scene = load("res://scenes/main.tscn").instantiate()
 	root.add_child(scene)
 	scene.paused = true
-	check(scene.world.junctions.size() == 9 and scene.car_nodes.size() == 36 and scene.lamps.size() == 36, "Vista conectada a nueve controladores y flota STL")
-	for index in range(9): scene._select_cross(index)
-	check(scene.world.selected == 8 and scene.cross_select.selected == 8, "Selector enfoca cualquiera de los nueve cruces")
+	check(scene.world.junctions.size() == 9 and scene.car_nodes.size() == 4 and scene.lamps.size() == 4, "Vista compacta I-5 conserva la red de tráfico y muestra solo sus vehículos y semáforos")
+	var signal_fronts := [Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(-1, 0, 0)]
+	var signals_face_approaches: bool = true
+	for approach in range(4):
+		var signal_root: Node3D = scene.lamps[16 + approach][0].get_parent()
+		var front: Vector3 = signal_root.global_transform.basis * Vector3(0, 0, 1)
+		signals_face_approaches = signals_face_approaches and front.dot(signal_fronts[approach]) > 0.999
+	check(signals_face_approaches, "Los cuatro semáforos miran hacia el acceso que regulan")
+	check(scene._should_render_vehicle({"junction": 5, "x": 0.0, "z": 120.0}), "La vista mantiene vehículos que continúan por el brazo de una calle después de transferirse")
+	check(scene.cross_select.item_count == 1 and scene.cross_select.get_item_text(0) == "I-5 · Centro", "El selector solo ofrece el cruce conservado")
+	scene._select_cross(0)
+	check(scene.world.selected == 4 and scene.cross_select.selected == 0, "La vista permanece enfocada en el cruce central I-5")
 	scene._set_camera_mode(2)
-	check(scene.camera_distance > 600, "Vista general de toda la red")
+	check(scene.camera_distance > 200, "Vista general del cruce compacto")
 	var zoom := InputEventMouseButton.new()
 	zoom.button_index = MOUSE_BUTTON_WHEEL_DOWN
 	zoom.pressed = true
 	scene._unhandled_input(zoom)
-	check(scene.camera_distance > 880, "Zoom general conserva su rango sin saltar a una cámara cercana")
+	check(scene.camera_distance > 250, "Zoom general conserva su rango sin saltar a una cámara cercana")
 	scene._set_buildings(false)
 	check(scene.building_material.albedo_color.a == 1.0, "Edificios sólidos")
 	scene._set_buildings(true)
@@ -46,7 +55,7 @@ func _run() -> void:
 	scene._close_inspector()
 	check(scene.paused, "Inspección preserva una pausa previa")
 	scene._choose_scenario(1)
-	check(scene.car_nodes.size() == 54, "Escenario hora punta actualiza la flota visual")
+	check(scene.world.vehicles.size() == 54 and scene.car_nodes.size() == 8, "Hora punta conserva la flota de red y muestra también el tránsito visible en los brazos de I-5")
 	scene._choose_scenario(3)
 	check(scene.car_nodes.size() == 0, "Sin demanda elimina los vehículos de la escena")
 	scene._choose_scenario(0)
@@ -55,7 +64,7 @@ func _run() -> void:
 	scene.demand_inputs[0].value = 2
 	scene.demand_inputs[2].value = 1
 	scene._apply_vehicle_demand()
-	check(scene.world.vehicles.size() == 39 and scene.car_nodes.size() == 39, "La interfaz aplica cantidades por calle y sincroniza la flota")
+	check(scene.world.vehicles.size() == 39 and scene.car_nodes.size() == 7, "La interfaz aplica cantidades por calle y sincroniza los vehículos visibles de I-5")
 	check(scene.world.mode == "adaptive" and scene.coordinator_active, "Aplicar demanda activa el modo adaptativo y el coordinador Python")
 	scene._request_pedestrian()
 	check(scene.world.controller.pedestrian_pending, "La interfaz solicita una fase peatonal protegida")

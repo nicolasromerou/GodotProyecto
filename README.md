@@ -1,6 +1,6 @@
 # GodotProyecto · Semáforo inteligente
 
-Demo 3D en **Godot 4.7.2**, con nueve cruces conectados y los modelos STL de SUV, pickup y bus. Integra las funciones de control y diagnóstico del simulador HTML v3 en un núcleo GDScript independiente de la vista.
+Demo 3D en **Godot 4.7.2**, con una maqueta visual compacta del cruce central I-5, nueve cruces conectados en la simulación y los modelos STL de SUV, pickup y bus. Integra las funciones de control y diagnóstico del simulador HTML v3 en un núcleo GDScript independiente de la vista.
 
 [Resumen de los cambios y su validación](RESUMEN-CAMBIOS.md).
 
@@ -13,7 +13,7 @@ Importa `project.godot` en Godot y pulsa **F5**. Los recursos están incluidos. 
 ## Funciones de la demo
 
 - **Red 3 × 3 real:** los vehículos circulan entre cruces, conservan su identidad y frenan también ante vehículos del sector vecino.
-- **FTI, adaptativo y fijo**, con amarillo y despeje antes de cambiar el verde. El controlador conserva la paridad con 14.400 estados del JavaScript original.
+- **FTI, adaptativo y fijo**, con amarillo y despeje antes de cambiar el verde. FTI y adaptativo extienden el verde hasta vaciar la cola servida; Python no puede interrumpirla ni se cambia a un eje vacío. Si un acceso rival espera 65 s, se aplica el límite de equidad.
 - **Sensores por acceso**, colas, espera, profundidad ajustable de 25–85 m, fallos por cruce o globales y respaldo fijo tras 5 s sin lecturas.
 - **V2I temporal**, con transiciones seguras y cancelación automática a los 20 s. La solicitud de prueba se activa desde la pestaña Demo.
 - **Escenarios reproducibles:** normal (36 vehículos), hora punta por eje (54), ausencia de demanda e incidente con recuperación a los 12 s.
@@ -25,8 +25,11 @@ Importa `project.godot` en Godot y pulsa **F5**. Los recursos están incluidos. 
 - **Envío a la web:** el cruce central I-5 se informa al panel web como `maqueta-01`: un latido por segundo, cada cambio de etapa con el motivo del corte y el conteo por minuto, acceso y tipo de vehículo. Si la web no responde, los datos esperan en una cola local y se reenvían. Solo se informa a velocidad ×1, porque las fechas usan el reloj real. Ver [Envío a la web](#envío-a-la-web).
 - **Demanda abierta:** el escenario «Demanda abierta · perfil horario» deja de reciclar la flota. Los vehículos llegan por las 12 entradas del borde con llegadas aleatorias de semilla fija (70 % autos, 22 % camionetas, 8 % buses) y salen por el borde opuesto. La intensidad sigue la hora local del equipo, con puntas de mañana y tarde.
 - **Calle reconstruida desde el PNG:** avenida norte dividida, mediana arbolada, bordillos curvos, cebras y doble amarilla, con rutas y sensores alineados.
-- **Entorno urbano:** edificios bajos con fachadas, jardines, estacionamientos, árboles, farolas y bancos.
-- **Vista libre, seguimiento y vista de red**, transparencia opcional, zonas de detección, volúmenes de colisión y presentación sin interfaz con F2.
+- **Maqueta compacta:** solo dibuja el cruce I-5 y sus cuatro brazos prolongados; los vehículos siguen visibles al transferirse a los tramos vecinos. El resto de cruces se simula sin generar geometría 3D.
+- **Prioridad de tráfico:** Python reevalúa en tiempo real colas, espera y congestión aguas abajo, da preferencia temporal a buses y orienta la siguiente fase. La duración actual sirve a la cola activa; una espera rival de 65 s activa el límite de equidad. La prioridad manual de 20 s no limita el verde activo. Es adaptación por reglas y sensores, no entrenamiento de un modelo de aprendizaje automático.
+- **Orientación cardinal:** los accesos del mapa están rotulados Norte, Este, Sur y Oeste.
+- **Entorno urbano:** edificios bajos con fachadas, jardines, estacionamientos, árboles, farolas y bancos alrededor de I-5.
+- **Vista libre, seguimiento y vista general de I-5**, transparencia opcional, zonas de detección, volúmenes de colisión y presentación sin interfaz con F2.
 - **Inspector de la flota:** muestra los tres STL y pausa la ciudad; al salir recupera su estado anterior.
 - **Paso fijo de 60 Hz**, velocidades ×0,5/×1/×2/×4, interpolación y señalización agrupada con MultiMesh para reducir llamadas de dibujo.
 

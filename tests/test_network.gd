@@ -138,5 +138,31 @@ func _run() -> void:
 		net.tick(1.0 / 60.0)
 		boundary_safe = boundary_safe and safe(net)
 	check(boundary_safe and net.vehicles.size() == 2, "Anticipa un vehículo detenido al otro lado del límite entre sectores")
+	net.load_scenario("empty")
+	net.set_mode("adaptive")
+	var north_left: Dictionary = net.junctions[1].create_vehicle(0, -80.0, 0, "bus", 0)
+	north_left.cleared = true
+	north_left.speed = 12.0
+	var north_right: Dictionary = net.junctions[1].create_vehicle(0, -80.0, 0, "suv", 1)
+	north_right.cleared = true
+	north_right.speed = 12.0
+	net._refresh_vehicles()
+	var prev_x: Dictionary = {}
+	for v in net.vehicles:
+		prev_x[int(v.id)] = float(v.x)
+	var median_clear: bool = true
+	var smooth_transfer: bool = true
+	for _step in range(900):
+		net.tick(1.0 / 60.0)
+		for v in net.vehicles:
+			var id: int = int(v.id)
+			var vx: float = float(v.x)
+			var vz: float = float(v.z)
+			if prev_x.has(id) and absf(vx - float(prev_x[id])) > 0.35:
+				smooth_transfer = false
+			prev_x[id] = vx
+			if vz >= -65.0 and vz <= -20.0 and absf(vx) < 3.5 + float(v.width) * 0.5 - 0.05:
+				median_clear = false
+	check(median_clear and smooth_transfer, "Traspaso norte I-2 -> I-5 rodea el bandejón central sin invadirlo ni pegar saltos de carril")
 	print("NETWORK_TESTS ", passed, " passed, ", failed, " failed")
 	quit(0 if failed == 0 else 1)

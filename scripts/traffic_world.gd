@@ -1,6 +1,7 @@
 extends RefCounted
-## Núcleo sin nodos visuales: un cruce, un carril por sentido y autos de prueba.
-## Los movimientos rectos compatibles comparten el verde; los giros reservan el cruce.
+## Núcleo sin nodos visuales: un cruce, dos carriles por sentido y flujo en pelotón.
+## Carril 0 (izquierdo): recto o giro izquierda. Carril 1 (derecho): recto o giro derecha.
+## Los movimientos compatibles avanzan juntos; los giros a la izquierda ceden al flujo opuesto.
 const Controller = preload("res://scripts/traffic_controller.gd")
 const Math = preload("res://scripts/traffic_math.gd")
 const Fleet = preload("res://scripts/fleet_catalog.gd")
@@ -9,7 +10,7 @@ const APPROACH_FOR_HEADING := ["N", "W", "S", "E"]
 const SENSOR_INDEX_FOR_HEADING := [0, 3, 2, 1]
 const STOP_LINE: float = 15.4
 const LANE_OFFSET: float = 3.5
-const WORLD_LIMIT: float = 105.0
+const WORLD_LIMIT: float = 155.0
 
 var controller = Controller.new()
 var vehicles: Array = []
@@ -22,7 +23,8 @@ var pending_spawns: Array = []
 var statistics: Dictionary = {}
 var external_vehicles: Array = []
 var departed_vehicles: Array = []
-var detector_depth: float = 55.0
+var detector_depth: float = 85.0
+var transfer_limit: float = WORLD_LIMIT
 var road_profile: RefCounted = null
 var stop_line: float = STOP_LINE
 var turn_entry: float = 16.5
@@ -40,14 +42,33 @@ func configure_profile(is_central: bool = false) -> void:
 	conflict_size = RoadProfile.CONFLICT_SIZE
 	release_distance = RoadProfile.RELEASE_DISTANCE
 
-func straight_pose(heading: int, longitudinal: float) -> Dictionary:
-	if road_profile != null: return road_profile.pose_for_straight(heading, longitudinal)
+func straight_pose(heading: int, longitudinal: float, lane: int = 0) -> Dictionary:
+	if road_profile != null: return road_profile.pose_for_straight(heading, longitudinal, lane)
 	var f: Vector2 = Math.forward(heading)
-	var point: Vector2 = f * longitudinal + Vector2(-f.y, f.x) * LANE_OFFSET
+	var offset: float = LANE_OFFSET + float(clampi(lane, 0, 1)) * 3.5
+	var point: Vector2 = f * longitudinal + Vector2(-f.y, f.x) * offset
 	return {"x": point.x, "z": point.y, "yaw": Math.yaw_for(heading)}
 
-func approach_offset(heading: int) -> float:
-	return road_profile.approach_offset(heading) if road_profile != null else LANE_OFFSET
+func approach_offset(heading: int, lane: int = 0) -> float:
+	if road_profile != null:
+		return road_profile.approach_offset(heading, lane)
+	return LANE_OFFSET + float(clampi(lane, 0, 1)) * 3.5
+
+func _lane_load(heading: int, lane: int) -> int:
+	var count: int = 0
+	for vehicle: Dictionary in vehicles:
+		if not bool(vehicle.cleared) and int(vehicle.heading) == heading and int(vehicle.get("lane", 0)) == lane:
+			count += 1
+	return count
+
+func _preferred_lane(heading: int, planned_turn: int, requested_lane: int = -1) -> int:
+	if planned_turn == 1:
+		return 1
+	if planned_turn == -1:
+		return 0
+	if requested_lane == 0 or requested_lane == 1:
+		return requested_lane
+	return 1 if _lane_load(heading, 1) < _lane_load(heading, 0) else 0
 
 func _init(populate: bool = true) -> void:
 	reset(populate)
@@ -79,17 +100,23 @@ func set_mode(mode: String) -> bool:
 	return true
 
 ## `model_key` elige el modelo del catálogo; vacío conserva el reparto por id.
-func create_vehicle(heading: int, distance: float, planned_turn: int = 0, model_key: String = "") -> Dictionary:
+## `lane`: 0 = izquierdo (recto/izq), 1 = derecho (recto/der), -1 = automático según giro y carga.
+func create_vehicle(heading: int, distance: float, planned_turn: int = 0, model_key: String = "", lane: int = -1) -> Dictionary:
 	heading = posmod(heading, 4)
-	var pose: Dictionary = straight_pose(heading, -distance)
-	var vehicle: Dictionary = {"id": next_id, "x": pose.x, "z": pose.z, "yaw": pose.yaw, "heading": heading, "origin_heading": heading, "length": 4.8, "width": 2.0, "speed": 0.0, "acceleration": 0.0, "desired_speed": 12.0 + float(next_id % 3), "planned_turn": clampi(planned_turn, -1, 1), "turning": false, "turn_path": {}, "turn_distance": 0.0, "committed": false, "cleared": false, "braking": true, "wheel_distance": 0.0, "steering_angle": 0.0}
+	var turn: int = clampi(planned_turn, -1, 1)
+	var chosen_lane: int = _preferred_lane(heading, turn, lane)
+	var pose: Dictionary = straight_pose(heading, -distance, chosen_lane)
+	var vehicle: Dictionary = {"id": next_id, "x": pose.x, "z": pose.z, "yaw": pose.yaw, "heading": heading, "origin_heading": heading, "lane": chosen_lane, "length": 4.8, "width": 2.0, "speed": 0.0, "acceleration": 0.0, "desired_speed": 12.0 + float(next_id % 3), "planned_turn": turn, "turning": false, "turn_path": {}, "turn_distance": 0.0, "committed": false, "cleared": false, "braking": true, "wheel_distance": 0.0, "steering_angle": 0.0}
 	var spec: Dictionary = Fleet.for_id(next_id) if model_key.is_empty() else Fleet.for_key(model_key)
 	vehicle.length = spec.length
 	vehicle.width = spec.width
 	vehicle.model = spec.key
 	vehicle.tipo = spec.tipo
+	vehicle.emergency = bool(spec.get("emergency", false))
+	if bool(vehicle.emergency):
+		vehicle.desired_speed = 15.0
 	for other: Dictionary in vehicles + external_vehicles:
-		if Math.overlap(vehicle, other, 2.0):
+		if Math.overlap(vehicle, other, 0.5):
 			return {}
 	vehicles.append(vehicle)
 	next_id += 1
@@ -109,21 +136,31 @@ func is_occupied() -> bool:
 func _sense() -> void:
 	var counts: Array = [0, 0, 0, 0]
 	var queues: Array = [0, 0, 0, 0]
+	var bus_counts: Array = [0, 0, 0, 0]
+	var left_turn_counts: Array = [0, 0, 0, 0]
+	var emergency_counts: Array = [0, 0, 0, 0]
 	for vehicle: Dictionary in vehicles:
 		if vehicle.cleared or vehicle.turning:
 			continue
 		var distance: float = _distance_to_center(vehicle)
 		if distance >= stop_line and distance <= stop_line + detector_depth:
 			if road_profile != null:
-				var expected: Vector2 = road_profile.point_for_straight(int(vehicle.heading), -distance)
+				var lane: int = int(vehicle.get("lane", 0))
+				var expected: Vector2 = road_profile.point_for_straight(int(vehicle.heading), -distance, lane)
 				var f: Vector2 = Math.forward(int(vehicle.heading))
 				var lateral: float = absf((Vector2(float(vehicle.x), float(vehicle.z)) - expected).dot(Vector2(-f.y, f.x)))
 				if lateral > RoadProfile.LANE_WIDTH * 0.5: continue
 			var index: int = SENSOR_INDEX_FOR_HEADING[int(vehicle.heading)]
 			counts[index] += 1
+			if String(vehicle.get("tipo", "")) == "bus":
+				bus_counts[index] += 1
+			if bool(vehicle.get("emergency", false)):
+				emergency_counts[index] += 1
+			if int(vehicle.planned_turn) == -1:
+				left_turn_counts[index] += 1
 			if float(vehicle.speed) < 14.0 / 3.6:
 				queues[index] += 1
-	controller.sense(counts, queues)
+	controller.sense(counts, queues, bus_counts, left_turn_counts, emergency_counts)
 
 func _leader(vehicle: Dictionary) -> Dictionary:
 	var f := Vector2(sin(float(vehicle.yaw)), cos(float(vehicle.yaw)))
@@ -150,11 +187,56 @@ func _leader(vehicle: Dictionary) -> Dictionary:
 
 func _exit_blocked(vehicle: Dictionary) -> bool:
 	var next_heading: int = posmod(int(vehicle.heading) - int(vehicle.planned_turn), 4)
-	var pose: Dictionary = straight_pose(next_heading, turn_entry + 8.5)
-	var target: Dictionary = {"x": pose.x, "z": pose.z, "yaw": pose.yaw, "length": 14.0, "width": 2.5}
+	var lane: int = int(vehicle.get("lane", 0))
+	var pose: Dictionary = straight_pose(next_heading, turn_entry + 7.5, lane)
+	var target: Dictionary = {"x": pose.x, "z": pose.z, "yaw": pose.yaw, "length": 11.0, "width": 2.4}
 	for other: Dictionary in vehicles + external_vehicles:
-		if other.id != vehicle.id and Math.overlap(target, other):
+		if other.id == vehicle.id:
+			continue
+		# Solo bloquea si la salida tiene un vehículo detenido o muy lento (cola real),
+		# para que los autos en movimiento salgan en pelotón continuo sin frenar en verde.
+		if float(other.speed) < 3.5 and Math.overlap(target, other):
 			return true
+	return false
+
+func _cross_traffic_in_junction(vehicle: Dictionary) -> bool:
+	var my_axis: int = int(vehicle.heading) % 2
+	for other: Dictionary in vehicles:
+		if other.id == vehicle.id:
+			continue
+		if (int(other.heading) % 2) != my_axis and (bool(other.turning) or (bool(other.committed) and not bool(other.cleared))):
+			return true
+	return false
+
+func _opposing_left_turn_active(vehicle: Dictionary) -> bool:
+	var opposing_heading: int = posmod(int(vehicle.heading) + 2, 4)
+	for other: Dictionary in vehicles:
+		if other.id == vehicle.id:
+			continue
+		if int(other.heading) == opposing_heading and int(other.planned_turn) == -1 and (bool(other.turning) or (bool(other.committed) and not bool(other.cleared))):
+			return true
+	return false
+
+func _left_turn_blocked(vehicle: Dictionary) -> bool:
+	var my_heading: int = int(vehicle.heading)
+	var opposing_heading: int = posmod(my_heading + 2, 4)
+	var opposing_light: String = controller.light(APPROACH_FOR_HEADING[opposing_heading])
+	for other: Dictionary in vehicles:
+		if other.id == vehicle.id:
+			continue
+		# Otro giro a la izquierda desde un acceso diferente ya está usando el centro.
+		if int(other.planned_turn) == -1 and int(other.heading) != my_heading and (bool(other.turning) or (bool(other.committed) and not bool(other.cleared))):
+			return true
+		if int(other.heading) == opposing_heading and not bool(other.cleared):
+			# Cualquier vehículo opuesto ya dentro del cruce o comprometido bloquea el giro izquierda.
+			if bool(other.turning) or bool(other.committed):
+				return true
+			# Si el sentido contrario también tiene verde, cede el paso a vehículos opuestos que
+			# van recto o a la derecha y se acercan a la línea de detención.
+			if opposing_light == "GREEN" and int(other.planned_turn) != -1:
+				var opp_front: float = _distance_to_center(other) - stop_line - float(other.length) * 0.5
+				if opp_front < 22.0 and (float(other.speed) > 1.5 or opp_front < 8.0):
+					return true
 	return false
 
 func tick(dt: float) -> void:
@@ -172,7 +254,7 @@ func tick(dt: float) -> void:
 		_update_vehicle(vehicle, dt)
 	var departed: Array = []
 	for vehicle: Dictionary in vehicles:
-		if bool(vehicle.cleared) and _distance_to_center(vehicle) < -WORLD_LIMIT:
+		if bool(vehicle.cleared) and _distance_to_center(vehicle) < -transfer_limit:
 			departed.append(vehicle)
 	for vehicle: Dictionary in departed:
 		departed_vehicles.append(vehicle)
@@ -212,30 +294,32 @@ func _update_vehicle(vehicle: Dictionary, dt: float) -> void:
 		if not bool(vehicle.committed):
 			if stop_for_light and reservation == int(vehicle.id):
 				reservation = -1
-			var turning_route: bool = int(vehicle.planned_turn) != 0
-			if turning_route and not stop_for_light and reservation == -1 and front_gap < 12.0 and not is_occupied() and not _someone_committed() and not _exit_blocked(vehicle):
-				reservation = int(vehicle.id)
-			var reservation_blocked: bool = reservation != int(vehicle.id) if turning_route else reservation != -1
-			var blocked: bool = stop_for_light or reservation_blocked or _exit_blocked(vehicle)
+			var left_turn: bool = int(vehicle.planned_turn) == -1
+			var conflict_blocked: bool = _cross_traffic_in_junction(vehicle)
+			if not conflict_blocked:
+				if left_turn:
+					conflict_blocked = _left_turn_blocked(vehicle)
+				else:
+					conflict_blocked = _opposing_left_turn_active(vehicle)
+			var blocked: bool = stop_for_light or conflict_blocked or _exit_blocked(vehicle)
 			if blocked and front_gap < gap:
 				gap = front_gap
 				leader_speed = 0.0
 		if int(vehicle.planned_turn) != 0 and distance < 45.0:
-			desired = minf(desired, 5.0 if int(vehicle.planned_turn) == 1 else 7.0)
+			desired = minf(desired, 5.5 if int(vehicle.planned_turn) == 1 else 7.5)
 	var motion: Dictionary = Math.follow_speed(float(vehicle.speed), desired, gap, leader_speed, dt)
 	var candidate: Dictionary = vehicle.duplicate()
+	var lane: int = int(vehicle.get("lane", 0))
 	if vehicle.turning:
 		candidate.turn_distance = minf(float(vehicle.turn_path.length), float(vehicle.turn_distance) + float(motion.distance))
 		var pose: Dictionary = Math.path_pose(vehicle.turn_path, float(candidate.turn_distance))
 		candidate.x = pose.x
 		candidate.z = pose.z
 		candidate.yaw = pose.yaw
-	# Quien ya se comprometió entra aunque otro haya reservado después: si no tomara
-	# la trayectoria del cruce seguiría recto sin marcarse como despejado y nunca
-	# pasaría al cruce siguiente.
-	elif not vehicle.cleared and distance >= turn_entry and distance - float(motion.distance) < turn_entry and (bool(vehicle.committed) or _has_entry_reservation(vehicle)):
+	elif not vehicle.cleared and distance >= turn_entry and distance - float(motion.distance) < turn_entry and (bool(vehicle.committed) or _can_enter_junction(vehicle)):
 		candidate.turning = true
-		candidate.turn_path = road_profile.turn_path(int(vehicle.heading), int(vehicle.planned_turn)) if road_profile != null else Math.make_turn_path(int(vehicle.heading), int(vehicle.planned_turn), LANE_OFFSET, turn_entry)
+		var fallback_offset: float = LANE_OFFSET + float(lane) * 3.5
+		candidate.turn_path = road_profile.turn_path(int(vehicle.heading), int(vehicle.planned_turn), lane) if road_profile != null else Math.make_turn_path(int(vehicle.heading), int(vehicle.planned_turn), fallback_offset, turn_entry)
 		candidate.turn_distance = maxf(0.0, float(motion.distance) - (distance - turn_entry))
 		var pose: Dictionary = Math.path_pose(candidate.turn_path, float(candidate.turn_distance))
 		candidate.x = pose.x
@@ -245,11 +329,11 @@ func _update_vehicle(vehicle: Dictionary, dt: float) -> void:
 		if int(vehicle.planned_turn) != 0:
 			statistics.turns += 1
 	else:
-		var pose: Dictionary = straight_pose(int(vehicle.heading), -distance + float(motion.distance))
+		var pose: Dictionary = straight_pose(int(vehicle.heading), -distance + float(motion.distance), lane)
 		candidate.x = pose.x
 		candidate.z = pose.z
 		candidate.yaw = pose.yaw
-		if not bool(vehicle.cleared) and _has_entry_reservation(vehicle) and distance - float(motion.distance) < stop_line + float(vehicle.length) * 0.5:
+		if not bool(vehicle.cleared) and _can_enter_junction(vehicle) and distance - float(motion.distance) < stop_line + float(vehicle.length) * 0.5:
 			candidate.committed = true
 	# No sustituye el seguimiento: última barrera SAT contra un avance que invada otro auto.
 	for other: Dictionary in vehicles + external_vehicles:
@@ -291,10 +375,12 @@ func _someone_committed() -> bool:
 			return true
 	return false
 
-func _has_entry_reservation(vehicle: Dictionary) -> bool:
-	if int(vehicle.planned_turn) != 0:
-		return reservation == int(vehicle.id)
-	return reservation == -1
+func _can_enter_junction(vehicle: Dictionary) -> bool:
+	if _cross_traffic_in_junction(vehicle):
+		return false
+	if int(vehicle.planned_turn) == -1:
+		return not _left_turn_blocked(vehicle)
+	return not _opposing_left_turn_active(vehicle)
 
 func snapshot() -> Dictionary:
 	var cars: Array = []

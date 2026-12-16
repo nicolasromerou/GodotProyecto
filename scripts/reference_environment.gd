@@ -63,7 +63,7 @@ class Builder:
 			holder.material_override = group.material
 			parent.add_child(holder)
 
-static func build(parent: Node3D, centers: Array, building_material: Material, tree_positions: Array = []) -> Dictionary:
+static func build(parent: Node3D, centers: Array, building_material: Material, tree_positions: Array = [], visible_centers: Array = []) -> Dictionary:
 	var b := Builder.new(parent)
 	var walls: Array[Material] = [building_material]
 	if building_material is StandardMaterial3D: b.fade_materials.append(building_material)
@@ -95,7 +95,10 @@ static func build(parent: Node3D, centers: Array, building_material: Material, t
 	var car_glass := b.material(Color("4d6269"), false, 0.3)
 	var headlights := b.material(Color("d5d6bf"))
 	var taillights := b.material(Color("9d5e58"))
+	var rendered_junctions: int = 0
 	for index in range(centers.size()):
+		if not visible_centers.is_empty() and index not in visible_centers: continue
+		rendered_junctions += 1
 		var center: Vector2 = centers[index]
 		for sx in [-1, 1]:
 			for sz in [-1, 1]:
@@ -134,14 +137,14 @@ static func build(parent: Node3D, centers: Array, building_material: Material, t
 				_streetlight(b, Vector3(center.x + along, 0, center.y + side * 11.8), Vector3(0, 0, -side), dark_metal, lamp)
 	# The central landscaped divider is the most recognizable reference feature.
 	var median_trees: Array = tree_positions.duplicate()
-	if median_trees.is_empty() and centers.size() > 4:
+	if median_trees.is_empty() and centers.size() > 4 and (visible_centers.is_empty() or 4 in visible_centers):
 		var central: Vector2 = centers[4]
 		median_trees = [Vector3(central.x, 0.12, central.y - 34), Vector3(central.x, 0.12, central.y - 45), Vector3(central.x, 0.12, central.y - 56)]
 	for index in range(median_trees.size()):
 		var position: Vector3 = median_trees[index]
 		_tree(b, position, 5.8 + (index % 2) * 0.6, trunk, leaves, index)
 	b.emit()
-	return {"fade_materials": b.fade_materials, "counts": b.counts, "batches": b.groups.size()}
+	return {"fade_materials": b.fade_materials, "counts": b.counts, "batches": b.groups.size(), "rendered_junctions": rendered_junctions}
 
 static func _building(b: Builder, at: Vector3, footprint: Vector2, floors: int, wall: Material, trim: Material, frame: Material, glass: Material, roof: Material, equipment: Material, awning: Material, frontage: int) -> void:
 	var height: float = floors * 3.05 + 0.35

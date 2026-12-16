@@ -18,10 +18,17 @@ La actualización reconstruye el cruce central tomando como base `calle/Cruce_Ca
 - Comprobación del bus de 9,4 × 2,5 m contra el asfalto, la mediana y los bordillos.
 - Corrección de un bloqueo al confundir vehículos del sentido contrario con líderes del carril. Se conservan las reservas y las comprobaciones de separación.
 - Se mantienen nueve cruces conectados, los modos FTI/adaptativo/fijo, respaldo por pérdida de sensores y prioridad V2I temporal.
+- La vista compacta conserva I-5 y extiende sus cuatro brazos para mostrar la salida de los vehículos; el resto de la red sigue simulándose sin geometría 3D.
+- El modo adaptativo espera en rojo cuando no hay demanda y selecciona el eje con colas, espera y vehículos detectados al llegar tráfico.
+- El coordinador Python da prioridad temporal a los accesos con buses y permite que una espera prolongada atienda otra cola para evitar hambre.
+- El verde adaptativo no se interrumpe por el cambio de prioridad mientras haya vehículos en el eje activo; cambia cuando ese flujo se despeja, o si la espera rival alcanza 65 s. Sin demanda rival, no abandona el eje activo por un máximo de tiempo.
+- Los cuatro accesos visibles indican Norte, Este, Sur y Oeste.
 - Continúan los escenarios de demanda, incidentes con recuperación, comparación de algoritmos, telemetría y exportación CSV/JSON.
 - La flota circulante mantiene SUV, pickup y bus; sus dimensiones visuales coinciden con las del tráfico.
 
 ### Validación
+
+La validación descrita a continuación corresponde al commit base enlazado arriba. Para la actualización actual, las 10 pruebas unitarias del coordinador Python pasan; la suite GDScript no se pudo ejecutar porque no hay un ejecutable Godot disponible en el entorno. La prueba de referencia excluye intencionalmente la antigua traza adaptativa que daba verde sin demanda.
 
 - 36 comprobaciones del controlador, incluidos 14.400 estados comparados con JavaScript.
 - 20 pruebas de tráfico unitario y 31 de red, incluidas continuidad, hora punta y progreso sostenido.
@@ -31,6 +38,6 @@ La actualización reconstruye el cruce central tomando como base `calle/Cruce_Ca
 
 ### Ejecutar y alcance
 
-Importa `project.godot` en **Godot 4.7.2** y pulsa **F5**. La reconstrucción adapta las dimensiones del plano a la demo; los edificios y las parcelas no son un levantamiento exacto. Hay dos carriles demarcados por sentido y uno activo para la circulación. La conducción manual, los peatones, los cambios de carril y las ruedas independientes siguen pendientes.
+Importa `project.godot` en **Godot 4.7.2** y pulsa **F5**. La reconstrucción adapta las dimensiones del plano a la demo; los edificios y las parcelas no son un levantamiento exacto. Hay dos carriles activos por sentido (izquierdo: recto o giro izquierda; derecho: recto o giro derecha), flujo continuo en pelotón y coordinación Python por escenarios y accesos individuales. La conducción manual, la animación de peatones, los cambios de carril dinámicos y las ruedas independientes siguen pendientes.
 
-Detalles y capturas: [calle reconstruida](CALLE-DESDE-REFERENCIA.md) y [guía de la demo](DEMO-INTELIGENTE.md).
+Detalles, capturas e historial: [actualización 2026-12-16](ACTUALIZACION-2026-12-16.md), [calle reconstruida](CALLE-DESDE-REFERENCIA.md) y [guía de la demo](DEMO-INTELIGENTE.md).

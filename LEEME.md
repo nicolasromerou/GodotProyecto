@@ -4,7 +4,7 @@ La guía vigente está en [README.md](README.md). El recorrido de presentación 
 
 ## Inicio rápido
 
-Importa `project.godot` en Godot 4.7.2 y pulsa F5. No necesitas descargar modelos ni instalar Python para usar la demo. La escena incluye nueve cruces conectados y los STL de SUV, pickup y bus.
+Importa `project.godot` en Godot 4.7.2 y pulsa F5. No necesitas descargar modelos ni instalar Python para usar la demo. La maqueta visible se limita al cruce central I-5 para reducir geometría y objetos 3D; la simulación conserva sus nueve cruces conectados y los STL de SUV, pickup y bus.
 
 - **Control:** cruce observado, modo FTI/adaptativo/fijo, fases, sensores, colas, espera y zonas de detección.
 - **Demo:** demanda normal, hora punta por eje, ausencia de demanda, fallo/restauración de sensores, V2I temporal e incidente con recuperación.

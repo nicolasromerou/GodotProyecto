@@ -7,7 +7,15 @@ import json
 import math
 from typing import Any
 
+APPROACH_NAMES = ("N", "E", "S", "W")
 APPROACHES = {"NS": (0, 2), "EW": (1, 3)}
+BUS_PRIORITY_WAIT_GRACE = 25.0
+SOLO_MAX_DEMAND = 2.0
+HEAVY_MIN_DEMAND = 5.0
+SOLO_HEAVY_RATIO = 3.0
+STARVATION_WAIT_LIMIT = 40.0
+PROTECTED_LEFT_MIN = 2.0
+PROTECTED_OPPOSING_MIN = 3.0
 
 
 def _readings(value: Any, name: str) -> list[float]:
@@ -45,14 +53,49 @@ def plan(payload: dict[str, Any]) -> dict[str, Any]:
         counts = _readings(junction.get("counts"), "counts")
         queues = _readings(junction.get("queues"), "queues")
         waits = _readings(junction.get("wait"), "wait")
+        bus_counts = _readings(junction.get("bus_counts", [0, 0, 0, 0]), "bus_counts")
+        left_turns = _readings(junction.get("left_turn_counts", [0, 0, 0, 0]), "left_turn_counts")
+        emergency_counts = _readings(junction.get("emergency_counts", [0, 0, 0, 0]), "emergency_counts")
         downstream = _readings(junction.get("downstream_queues", [0, 0, 0, 0]), "downstream_queues")
         previous = junction.get("previous_axis", "")
-        if previous not in ("", "NS", "EW"):
-            raise ValueError("previous_axis debe ser NS, EW o vacío")
+        if previous not in ("", "NS", "EW", "N", "E", "S", "W"):
+            raise ValueError("previous_axis debe ser NS, EW, N, E, S, W o vacío")
         if not isinstance(junction.get("sensors_online"), bool) or not isinstance(junction.get("fallback"), bool):
             raise ValueError("El estado de sensores debe ser booleano")
         if not junction["sensors_online"] or junction["fallback"]:
             decisions.append({"id": junction_id, "priority": "", "reason": "sensores fuera de servicio"})
+            continue
+        if not any(count > 0 for count in counts) and not any(queue > 0 for queue in queues) and not any(bus > 0 for bus in bus_counts):
+            decisions.append({
+                "id": junction_id,
+                "priority": "",
+                "reason": "modo nocturno: todo rojo sin vehículos" if junction.get("night_mode", False) else "sin demanda; esperar en rojo",
+                "scores": {"NS": 0.0, "EW": 0.0},
+            })
+            continue
+
+        if any(emergency > 0.0 for emergency in emergency_counts):
+            emergency_axes = [i for i in range(4) if emergency_counts[i] > 0.0]
+            chosen = max(emergency_axes, key=lambda idx: (waits[idx], emergency_counts[idx], counts[idx]))
+            decisions.append({
+                "id": junction_id,
+                "priority": APPROACH_NAMES[chosen],
+                "reason": f"prioridad de emergencia en acceso {APPROACH_NAMES[chosen]} (rescate)",
+                "scores": {axis: round(sum(counts[i] + queues[i] for i in approaches), 2) for axis, approaches in APPROACHES.items()},
+            })
+            continue
+
+        if junction.get("night_mode", False):
+            # En modo nocturno los semáforos descansan en rojo y atienden estrictamente
+            # por orden de llegada (mayor tiempo de espera en el sensor).
+            present = [i for i in range(4) if counts[i] > 0.0 or queues[i] > 0.0]
+            earliest = max(present, key=lambda idx: (waits[idx], queues[idx], counts[idx]))
+            decisions.append({
+                "id": junction_id,
+                "priority": APPROACH_NAMES[earliest],
+                "reason": f"modo nocturno: prioridad por llegada en acceso {APPROACH_NAMES[earliest]}",
+                "scores": {axis: round(sum(counts[i] + queues[i] for i in approaches), 2) for axis, approaches in APPROACHES.items()},
+            })
             continue
 
         scores: dict[str, float] = {}
@@ -65,14 +108,93 @@ def plan(payload: dict[str, Any]) -> dict[str, Any]:
                 for index in approaches
             )
             scores[axis] = max(0.0, score)
+
+        demand = [max(counts[i], queues[i]) for i in range(4)]
+
+        # Escenario 1: despacho rápido de un acceso con cola mínima (1-2 vehículos)
+        # antes de atender un taco grande (>= 5 vehículos y >= 3x la cola corta),
+        # siempre que el taco no lleve espera crítica y la salida del acceso corto esté libre.
+        solo_candidates = [i for i in range(4) if 0.0 < demand[i] <= SOLO_MAX_DEMAND and downstream[i] < 4.0]
+        heavy_candidates = [i for i in range(4) if demand[i] >= HEAVY_MIN_DEMAND]
+        if len(solo_candidates) == 1 and heavy_candidates:
+            solo = solo_candidates[0]
+            heaviest = max(heavy_candidates, key=lambda idx: (demand[idx], waits[idx]))
+            other_active = [i for i in range(4) if i not in (solo, heaviest) and demand[i] > 0.0]
+            if (
+                not other_active
+                and demand[heaviest] >= demand[solo] * SOLO_HEAVY_RATIO
+                and waits[heaviest] < STARVATION_WAIT_LIMIT
+                and bus_counts[solo] == 0.0
+            ):
+                decisions.append({
+                    "id": junction_id,
+                    "priority": APPROACH_NAMES[solo],
+                    "reason": f"despacho rápido de acceso {APPROACH_NAMES[solo]} ({int(round(demand[solo]))} veh) antes del taco en {APPROACH_NAMES[heaviest]}",
+                    "scores": {axis: round(score, 2) for axis, score in scores.items()},
+                })
+                continue
+
+        # Escenario 2: fase protegida para giros a la izquierda cuando ambos sentidos
+        # opuestos tienen demanda fuerte que impediría virar de forma segura.
+        left_protected = [
+            i for i in range(4)
+            if left_turns[i] >= PROTECTED_LEFT_MIN
+            and demand[i] >= PROTECTED_OPPOSING_MIN
+            and demand[(i + 2) % 4] >= PROTECTED_OPPOSING_MIN
+            and downstream[i] < 4.0
+        ]
+        if left_protected and max(waits) < STARVATION_WAIT_LIMIT:
+            chosen = max(left_protected, key=lambda idx: (left_turns[idx], demand[idx], waits[idx]))
+            decisions.append({
+                "id": junction_id,
+                "priority": APPROACH_NAMES[chosen],
+                "reason": f"giro izquierda protegido en acceso {APPROACH_NAMES[chosen]} ({int(round(left_turns[chosen]))} giros)",
+                "scores": {axis: round(score, 2) for axis, score in scores.items()},
+            })
+            continue
+
         best = max(scores, key=scores.get)
-        if previous in scores and scores[previous] > 0 and scores[previous] >= scores[best] * 0.9:
-            best = previous
-        priority = best if scores[best] > 0 else ""
+        bus_axes = [
+            axis for axis, approaches in APPROACHES.items()
+            if sum(bus_counts[index] for index in approaches) > 0
+        ]
+        bus_priority = False
+        waiting_override = False
+        if bus_axes:
+            bus_axis = max(
+                bus_axes,
+                key=lambda axis: (
+                    sum(bus_counts[index] for index in APPROACHES[axis]),
+                    scores[axis],
+                ),
+            )
+            other_axes = [axis for axis in scores if axis not in bus_axes]
+            bus_wait = max(waits[index] for index in APPROACHES[bus_axis])
+            other_wait = max(
+                (waits[index] for axis in other_axes for index in APPROACHES[axis]),
+                default=0.0,
+            )
+            if not other_axes or other_wait <= bus_wait + BUS_PRIORITY_WAIT_GRACE:
+                best = bus_axis
+                bus_priority = True
+            else:
+                best = max(scores, key=scores.get)
+                waiting_override = True
+        previous_axis = "NS" if previous in ("NS", "N", "S") else "EW" if previous in ("EW", "E", "W") else ""
+        if not bus_priority and previous_axis in scores and scores[previous_axis] > 0 and scores[previous_axis] >= scores[best] * 0.9:
+            best = previous_axis
+        priority = best if scores[best] > 0 or bus_priority else ""
+        reason = (
+            "prioridad de bus; luego balance de colas"
+            if bus_priority
+            else "espera máxima para evitar hambre"
+            if waiting_override
+            else "balance de colas, espera y congestión aguas abajo"
+        )
         decisions.append({
             "id": junction_id,
             "priority": priority,
-            "reason": "balance de colas, espera y congestión aguas abajo",
+            "reason": reason,
             "scores": {axis: round(score, 2) for axis, score in scores.items()},
         })
     if seen != set(range(1, 10)):

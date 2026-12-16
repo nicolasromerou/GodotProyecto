@@ -18,12 +18,22 @@ func _run() -> void:
 	root.add_child(scene)
 	scene.paused = true
 	check(scene.street_info.reference_path == "res://calle/Cruce_Calles.png", "La escena usa el trazado reconstruido desde la imagen del usuario")
+	check(scene.street_info.rendered_junctions == 1 and scene.environment_info.rendered_junctions == 1 and scene.cardinal_labels.size() == 4, "Maqueta compacta con nombres cardinales en sus cuatro accesos")
+	check(scene.street_info.road_extent == 155.0 and Street.is_asphalt(Vector2(5.25, -135), true) and not Street.is_asphalt(Vector2(12, -135), true), "Calzadas prolongadas conservan el asfalto y sus límites")
 	check(scene.street_info.road_width == 14.0 and scene.street_info.north_boulevard_width == 21.0, "Calzadas y bulevar de la referencia diferenciados")
 	check(scene.street_info.curb_radius == 6.0 and scene.street_info.curb_instances > 100, "Bordillos de esquinas curvos construidos en 3D")
 	check(scene.street_info.tree_positions.size() == 5 and not Street.is_asphalt(Vector2(0, -35), true), "Mediana ajardinada protegida de la circulación")
 	check(Street.is_asphalt(Vector2(-5.25, -35), true) and Street.is_asphalt(Vector2(5.25, -35), true), "Carriles de ambos lados de la mediana sobre asfalto")
-	check(scene.environment_info.counts.buildings >= 72 and scene.environment_info.counts.trees >= 77, "Entorno con fachadas y arbolado")
-	check(scene.environment_info.counts.parked_cars >= 72 and scene.environment_info.counts.parking_spaces >= 288, "Estacionamientos y mobiliario incorporados")
+	var tree_crowns_inside_median: bool = true
+	for index in range(scene.street_info.tree_positions.size()):
+		var tree: Vector3 = scene.street_info.tree_positions[index]
+		var crown_width: float = (5.8 + (index % 2) * 0.6) * 0.69
+		var crown_radius: float = crown_width * 0.58
+		var median_half_width: float = Street.north_extra(tree.z - scene.world.centers[4].y)
+		tree_crowns_inside_median = tree_crowns_inside_median and absf(tree.x - scene.world.centers[4].x) + crown_radius <= median_half_width
+	check(tree_crowns_inside_median, "Copas de árboles del bandejón no invaden el carril")
+	check(scene.environment_info.counts.buildings == 8 and scene.environment_info.counts.trees == 13, "Entorno compacto con fachadas y arbolado del cruce central")
+	check(scene.environment_info.counts.parked_cars == 8 and scene.environment_info.counts.parking_spaces == 32, "Estacionamientos y mobiliario limitados al cruce central")
 	check(not scene.transparent_buildings and not scene.zones_enabled, "Presentación inicial con arquitectura sólida y sin zonas de diagnóstico superpuestas")
 	var aligned: bool = true
 	for junction in scene.world.junctions:

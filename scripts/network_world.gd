@@ -4,7 +4,7 @@ extends RefCounted
 const Junction = preload("res://scripts/traffic_world.gd")
 const Math = preload("res://scripts/traffic_math.gd")
 const SPACING: float = 210.0
-const SCENARIOS = ["normal", "peak_ns", "peak_ew", "empty", "open"]
+const SCENARIOS = ["normal", "peak_ns", "peak_ew", "empty", "open", "rush_hour", "night"]
 ## Escenario "open": la red deja de ser un circuito cerrado. Los vehículos llegan por
 ## las 12 entradas del borde según un proceso aleatorio con semilla y salen por el
 ## borde opuesto. Así la demanda varía en el tiempo y las estadísticas tienen forma.
@@ -15,8 +15,8 @@ const OPEN_BACKLOG_LIMIT: int = 4
 ## Proporción de la demanda por hora del día (0 a 23) respecto de la hora punta.
 ## Son valores de simulación con dos puntas, mañana y tarde; no provienen de un aforo.
 const HOURLY_PROFILE = [0.10, 0.06, 0.05, 0.05, 0.08, 0.20, 0.45, 0.90, 1.00, 0.75, 0.60, 0.62, 0.70, 0.72, 0.62, 0.60, 0.68, 0.85, 1.00, 0.90, 0.60, 0.40, 0.25, 0.15]
-## Reparto de tipos en las llegadas: 70 % auto, 22 % camioneta, 8 % bus.
-const OPEN_MIX = [["suv", 0.70], ["pickup", 0.92], ["bus", 1.0]]
+## Reparto de tipos civiles en llegadas abiertas (flota variada sin emergencias espontáneas).
+const OPEN_MIX = [["suv", 0.24], ["taxi", 0.42], ["pickup", 0.56], ["van", 0.68], ["moto", 0.80], ["microbus", 0.88], ["truck", 0.94], ["bus", 1.0]]
 var junctions: Array = []
 var centers: Array[Vector2] = []
 var vehicles: Array = []
@@ -24,7 +24,7 @@ var simulation_time: float = 0.0
 var selected: int = 4
 var mode: String = "fti"
 var scenario: String = "normal"
-var detector_depth: float = 55.0
+var detector_depth: float = 85.0
 var events: Array = []
 var rows: Array = []
 var history: Array = []
@@ -33,6 +33,10 @@ var next_sample: float = 1.0
 var transfers: int = 0
 var wraps: int = 0
 var open_network: bool = false
+var night_mode: bool = false
+var night_next_spawn: float = 1.5
+var night_spawn_cursor: int = 0
+var emergency_cursor: int = 0
 ## Misma semilla, mismas llegadas: el escenario abierto se puede repetir.
 var demand_seed: int = 20261110
 ## Lo fija quien usa la red (la vista, según la hora local). El núcleo no lee el reloj.
@@ -69,7 +73,10 @@ func load_scenario(key: String) -> bool:
 	next_sample = 1.0
 	transfers = 0
 	wraps = 0
-	open_network = key == "open"
+	open_network = key == "open" or key == "night"
+	night_mode = key == "night"
+	night_next_spawn = 1.8
+	night_spawn_cursor = 0
 	arrivals = 0
 	exits = 0
 	rejected_arrivals = 0
@@ -79,17 +86,34 @@ func load_scenario(key: String) -> bool:
 	for index in range(9):
 		var junction = Junction.new(false)
 		junction.configure_profile(index == 4)
-		junction.set_mode(mode)
+		junction.set_mode("adaptive" if night_mode else mode)
+		junction.controller.night_mode = night_mode
 		junction.detector_depth = detector_depth
+		# El traspaso ocurre en la frontera real entre cruces (105 m = SPACING / 2),
+		# justo donde empieza/termina la transición del bulevar norte de I-5 (z = -105 m).
+		# Así ningún vehículo del cruce norte (I-2) atraviesa el bandejón central ni salta de carril.
+		junction.transfer_limit = SPACING * 0.5
 		junction.next_id = index * 10000 + 1
 		junctions.append(junction)
 		history.append([])
 		priority_until.append(0.0)
-		if key != "empty":
+		if key == "rush_hour":
+			# Hora punta: congestión intensa en los 4 accesos aprovechando ambos carriles.
+			var per_approach: int = 4 if index == 4 else 2
+			for heading in range(4):
+				for slot in range(per_approach):
+					var lane: int = slot % 2
+					var dist: float = 34.0 + floorf(float(slot) / 2.0) * 18.0
+					var turn_choices: Array = [0, 1, 0, 1, 0] if lane == 1 else [0, -1, 0, -1, 0]
+					var turn: int = turn_choices[(index + heading + slot) % 5]
+					junction.create_vehicle(heading, dist, turn, "", lane)
+		elif key != "empty" and key != "night":
 			for heading in range(4):
 				var quantity: int = 2 if (key == "peak_ns" and heading % 2 == 0) or (key == "peak_ew" and heading % 2 == 1) else 1
 				for slot in range(quantity):
 					junction.create_vehicle(heading, 36.0 + slot * 19.0, [0, 1, 0, -1, 0][(index + heading + slot) % 5])
+	if night_mode:
+		mode = "adaptive"
 	_refresh_vehicles()
 	log_event("Escenario: " + key)
 	return true
@@ -111,7 +135,7 @@ func set_depth(value: float) -> void:
 	for junction in junctions: junction.detector_depth = detector_depth
 
 func request_priority(axis: String) -> bool:
-	if axis not in ["NS", "EW", ""]: return false
+	if axis not in ["NS", "EW", "N", "E", "S", "W", ""]: return false
 	junctions[selected].controller.set_priority(axis)
 	priority_until[selected] = simulation_time + 20.0 if axis != "" else 0.0
 	log_event("I-%d · solicitud V2I %s (20 s)" % [selected + 1, axis])
@@ -123,14 +147,21 @@ func add_vehicle(junction_index: int, approach: String) -> Dictionary:
 		return {}
 	_refresh_external_vehicles()
 	var heading: int = [0, 3, 2, 1][approach_index]
+	var junction = junctions[junction_index]
 	var vehicle: Dictionary = {}
+	# Reparte vehículos en ambos carriles: izquierdo (recto/izq) y derecho (recto/der).
+	var preferred_turn: int = [0, 1, 0, -1, 0][int(junction.next_id) % 5]
+	var lane_order: Array = [1, 0] if preferred_turn == 1 else [0, 1] if preferred_turn == -1 else ([1, 0] if junction._lane_load(heading, 1) < junction._lane_load(heading, 0) else [0, 1])
 	for distance: float in [95.0, 83.0, 71.0, 59.0, 47.0, 35.0, 23.0]:
-		vehicle = junctions[junction_index].create_vehicle(heading, distance)
+		for lane: int in lane_order:
+			var turn_for_lane: int = preferred_turn if (preferred_turn == 0 or (preferred_turn == 1 and lane == 1) or (preferred_turn == -1 and lane == 0)) else 0
+			vehicle = junction.create_vehicle(heading, distance, turn_for_lane, "", lane)
+			if not vehicle.is_empty(): break
 		if not vehicle.is_empty(): break
 	if vehicle.is_empty():
 		return {}
 	_refresh_vehicles()
-	log_event("I-%d · vehículo %d agregado por acceso %s" % [junction_index + 1, vehicle.id, approach])
+	log_event("I-%d · vehículo %d agregado por acceso %s (carril %s)" % [junction_index + 1, vehicle.id, approach, "derecho" if int(vehicle.get("lane", 0)) == 1 else "izquierdo"])
 	return vehicle
 
 func add_demand(junction_index: int, quantities: Array) -> Dictionary:
@@ -161,11 +192,52 @@ func request_pedestrian(junction_index: int) -> bool:
 
 func incident() -> bool:
 	for vehicle in junctions[selected].vehicles:
-		if not vehicle.cleared:
+		if not vehicle.cleared and not bool(vehicle.get("emergency", false)):
 			vehicle.incident_remaining = 12.0
 			log_event("I-%d · vehículo %d detenido durante 12 s" % [selected + 1, vehicle.id])
+			var rescue_keys: Array = ["ambulance", "police", "firetruck"]
+			var rescue_key: String = rescue_keys[emergency_cursor % rescue_keys.size()]
+			emergency_cursor += 1
+			var preferred_heading: int = posmod(int(vehicle.heading) + 1, 4)
+			dispatch_emergency(rescue_key, selected, preferred_heading)
 			return true
 	return false
+
+## Despacha una unidad de emergencia (ambulance, firetruck o police) hacia el cruce
+## elegido con prioridad semafórica inmediata.
+func dispatch_emergency(model_key: String = "", junction_index: int = -1, preferred_heading: int = -1) -> Dictionary:
+	var target: int = selected if junction_index < 0 else junction_index
+	if target < 0 or target >= junctions.size():
+		return {}
+	var key: String = model_key
+	if key not in ["ambulance", "firetruck", "police"]:
+		var keys: Array = ["ambulance", "firetruck", "police"]
+		key = keys[emergency_cursor % keys.size()]
+		emergency_cursor += 1
+	_refresh_external_vehicles()
+	var junction = junctions[target]
+	var headings: Array = []
+	var start_heading: int = preferred_heading if preferred_heading in [0, 1, 2, 3] else (emergency_cursor % 4)
+	for offset in range(4):
+		headings.append(posmod(start_heading + offset, 4))
+	var spawned: Dictionary = {}
+	for heading in headings:
+		for distance: float in [88.0, 74.0, 60.0, 46.0]:
+			for lane in [0, 1]:
+				spawned = junction.create_vehicle(int(heading), distance, 0, key, lane)
+				if not spawned.is_empty():
+					break
+			if not spawned.is_empty():
+				break
+		if not spawned.is_empty():
+			break
+	if spawned.is_empty():
+		return {}
+	_refresh_vehicles()
+	var labels: Dictionary = {"ambulance": "Ambulancia", "firetruck": "Bomberos", "police": "Policía"}
+	var approach_name: String = ["N", "O", "S", "E"][int(spawned.heading)]
+	log_event("I-%d · %s despachada por acceso %s con prioridad de emergencia" % [target + 1, labels.get(key, key), approach_name])
+	return spawned
 
 func log_event(message: String) -> void:
 	events.push_front("%06.1f s · %s" % [simulation_time, message])
@@ -222,7 +294,8 @@ func tick(dt: float) -> void:
 	for index in range(9):
 		for vehicle in junctions[index].departed_vehicles:
 			_transfer(index, vehicle)
-	if open_network: _spawn_arrivals(dt)
+	if night_mode: _spawn_night_arrivals()
+	elif open_network: _spawn_arrivals(dt)
 	_refresh_vehicles()
 	if simulation_time + 0.000001 >= next_sample:
 		_sample()
@@ -259,7 +332,12 @@ func _transfer(index: int, vehicle: Dictionary) -> void:
 	candidate.turning = false
 	candidate.turn_path = {}
 	candidate.hops = int(candidate.get("hops", 0)) + 1
-	candidate.planned_turn = [0, 1, 0, -1, 0][(int(candidate.id) + int(candidate.hops)) % 5]
+	var lane: int = int(candidate.get("lane", 0))
+	candidate.lane = lane
+	# Cada vehículo conserva su carril al cruzar de sector y solo elige giros compatibles con él:
+	# carril izquierdo (0) = recto o izquierda; carril derecho (1) = recto o derecha.
+	var lane_turns: Array = [0, 1, 0, 0, 1] if lane == 1 else [0, -1, 0, 0, -1]
+	candidate.planned_turn = lane_turns[(int(candidate.id) + int(candidate.hops)) % 5]
 	junctions[target].vehicles.append(candidate)
 	transfers += 1
 	if wrapped: wraps += 1
@@ -298,6 +376,28 @@ func _spawn_arrivals(dt: float) -> void:
 		if not junction.create_vehicle(int(entries[slot][1]), 100.0, turn, model).is_empty():
 			entry_backlog[slot] -= 1
 			arrivals += 1
+
+## En modo nocturno llegan pocos vehículos (1 o 2) en intervalos espaciados al cruce
+## central I-5, manteniendo los semáforos en rojo cuando no hay tráfico y activando
+## prioridad estricta por orden de llegada cuando se acercan.
+func _spawn_night_arrivals() -> void:
+	if simulation_time < night_next_spawn:
+		return
+	var central = junctions[4]
+	if central.vehicles.size() >= 6:
+		night_next_spawn = simulation_time + 3.0
+		return
+	var heading: int = [0, 1, 2, 3][night_spawn_cursor % 4]
+	night_spawn_cursor += 1
+	var batch: int = 1 if rng.randf() < 0.6 else 2
+	for i in range(batch):
+		var lane: int = i % 2
+		var turn: int = 0 if i == 0 else (1 if lane == 1 else -1)
+		var model: String = "suv" if rng.randf() < 0.72 else "pickup"
+		var dist: float = 92.0 - float(i) * 14.0
+		if not central.create_vehicle(heading, dist, turn, model, lane).is_empty():
+			arrivals += 1
+	night_next_spawn = simulation_time + rng.randf_range(4.5, 8.0)
 
 func metrics() -> Dictionary:
 	var total_speed: float = 0.0

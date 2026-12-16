@@ -4,7 +4,7 @@ extends RefCounted
 const REFERENCE_PATH: String = "res://calle/Cruce_Calles.png"
 const HALF: float = 7.0
 const RADIUS: float = 6.0
-const LIMIT: float = 105.0
+const LIMIT: float = 155.0
 const CURB_HEIGHT: float = 0.18
 const SURFACE_Y: float = 0.025
 static var asphalt_polygons: Dictionary = {}
@@ -16,7 +16,7 @@ static func is_asphalt(point: Vector2, central: bool = false) -> bool:
 	var polygons: Dictionary = asphalt_polygons[central]
 	return Geometry2D.is_point_in_polygon(point, polygons.road) and (not central or not Geometry2D.is_point_in_polygon(point, polygons.median))
 
-static func build(parent: Node3D, centers: Array, _building_material: Material = null) -> Dictionary:
+static func build(parent: Node3D, centers: Array, _building_material: Material = null, visible_centers: Array = []) -> Dictionary:
 	var root := Node3D.new()
 	root.name = "ReferenceStreet"
 	root.set_meta("source_reference", REFERENCE_PATH)
@@ -33,7 +33,10 @@ static func build(parent: Node3D, centers: Array, _building_material: Material =
 	var yellow_boxes: Array = []
 	var curb_boxes: Array = []
 	var tree_positions: Array[Vector3] = []
+	var rendered_junctions: int = 0
 	for index in range(centers.size()):
+		if not visible_centers.is_empty() and index not in visible_centers: continue
+		rendered_junctions += 1
 		var center: Vector2 = centers[index]
 		var divided: bool = index == 4
 		var north_half: float = 10.5 if divided else HALF
@@ -51,13 +54,14 @@ static func build(parent: Node3D, centers: Array, _building_material: Material =
 			var walkway := PackedVector2Array([Vector2(0.7, -64), Vector2(2.7, -64), Vector2(2.7, -23), Vector2(0.7, -23)])
 			_surface(root, walkway, center, CURB_HEIGHT + 0.018, path)
 			for z in [-29.0, -40.5, -53.0, -65.0, -77.0]:
-				tree_positions.append(Vector3(center.x - 1.4, CURB_HEIGHT, center.y + z))
+				tree_positions.append(Vector3(center.x - 0.3, CURB_HEIGHT, center.y + z))
 		_green_verges(root, center, divided, lawn)
 	_merge_surfaces(root)
 	_batch(root, white_boxes, white, "CrosswalksAndLaneLines")
 	_batch(root, yellow_boxes, yellow, "DoubleYellowLines")
 	_batch(root, curb_boxes, curb, "RoundedCurbs")
 	return {"root": root, "tree_positions": tree_positions, "reference_path": REFERENCE_PATH,
+		"rendered_junctions": rendered_junctions, "road_extent": LIMIT,
 		"lane_width": 3.5, "road_width": 14.0, "north_boulevard_width": 21.0,
 		"crosswalk_distance": 18.0, "stop_line_distance": 20.0, "curb_radius": RADIUS,
 		"marking_instances": white_boxes.size() + yellow_boxes.size(), "curb_instances": curb_boxes.size()}
@@ -73,8 +77,9 @@ static func _outline(north_half: float, divided: bool) -> PackedVector2Array:
 	# Sentido de recorrido: desde el extremo N izquierdo, contorno oeste y sur.
 	points.append(Vector2(-HALF, -LIMIT))
 	if divided:
-		for step in range(1, 17):
-			var z: float = -LIMIT + step * 40.0 / 16.0
+		var taper_steps: int = maxi(16, ceili((LIMIT - 65.0) / 2.5))
+		for step in range(1, taper_steps + 1):
+			var z: float = -LIMIT + step * (LIMIT - 65.0) / float(taper_steps)
 			points.append(Vector2(-(HALF + north_extra(z)), z))
 	points.append(Vector2(-north_half, -13.0))
 	_arc(points, Vector2(-north_half - RADIUS, -13), RADIUS, 0.0, PI * 0.5)
@@ -95,6 +100,7 @@ static func _outline(north_half: float, divided: bool) -> PackedVector2Array:
 		for step in range(1, 17):
 			var z: float = -65.0 - step * 40.0 / 16.0
 			points.append(Vector2(HALF + north_extra(z), z))
+		points.append(Vector2(HALF, -LIMIT))
 	else:
 		points.append(Vector2(HALF, -LIMIT))
 	return points
@@ -102,8 +108,9 @@ static func _outline(north_half: float, divided: bool) -> PackedVector2Array:
 static func _sidewalks(north_half: float, divided: bool) -> Array:
 	var nw := PackedVector2Array([Vector2(-LIMIT, -LIMIT), Vector2(-HALF, -LIMIT)])
 	if divided:
-		for step in range(1, 17):
-			var z: float = -LIMIT + step * 40.0 / 16.0
+		var taper_steps: int = maxi(16, ceili((LIMIT - 65.0) / 2.5))
+		for step in range(1, taper_steps + 1):
+			var z: float = -LIMIT + step * (LIMIT - 65.0) / float(taper_steps)
 			nw.append(Vector2(-(HALF + north_extra(z)), z))
 	nw.append(Vector2(-north_half, -13))
 	_arc(nw, Vector2(-north_half - RADIUS, -13), RADIUS, 0, PI * 0.5)
@@ -177,7 +184,8 @@ static func _marks(white: Array, yellow: Array, center: Vector2, divided: bool) 
 		if not divided:
 			_line(yellow, center + Vector2(side * 0.11, -22.5), center + Vector2(side * 0.11, -LIMIT), 0.09)
 		# Líneas blancas discontinuas de separación de los dos carriles.
-		for step in range(16):
+		var marking_steps: int = floori((LIMIT - 24.0 - 2.7) / 5.0) + 1
+		for step in range(marking_steps):
 			var along: float = 24.0 + step * 5.0
 			_line(white, center + Vector2(side * along, -3.5), center + Vector2(side * (along + 2.7), -3.5), 0.12)
 			_line(white, center + Vector2(side * along, 3.5), center + Vector2(side * (along + 2.7), 3.5), 0.12)
@@ -208,7 +216,7 @@ static func _green_verges(root: Node3D, center: Vector2, divided: bool, lawn: Ma
 	for side in [-1, 1]:
 		for direction in [-1, 1]:
 			var a: float = direction * 24.0
-			var b: float = direction * 99.0
+			var b: float = direction * (LIMIT - 6.0)
 			var ew := PackedVector2Array([Vector2(a, side * 7.35), Vector2(b, side * 7.35), Vector2(b, side * 8.8), Vector2(a, side * 8.8)])
 			_surface(root, ew, center, CURB_HEIGHT + 0.006, lawn)
 			var ns := PackedVector2Array()
@@ -247,7 +255,7 @@ static func _curb_outline(boxes: Array, outline: PackedVector2Array, center: Vec
 	for index in range(outline.size()):
 		var a: Vector2 = outline[index]
 		var b: Vector2 = outline[(index + 1) % outline.size()]
-		if (absf(a.x) > 104.99 and absf(b.x) > 104.99) or (absf(a.y) > 104.99 and absf(b.y) > 104.99): continue
+		if (absf(a.x) > LIMIT - 0.01 and absf(b.x) > LIMIT - 0.01) or (absf(a.y) > LIMIT - 0.01 and absf(b.y) > LIMIT - 0.01): continue
 		var direction: Vector2 = b - a
 		if direction.length() < 0.001: continue
 		var midpoint: Vector2 = center + (a + b) * 0.5
